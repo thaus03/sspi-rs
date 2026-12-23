@@ -758,6 +758,25 @@ fn encode_ts_credentials_does_not_log_secrets_at_debug_level() {
 }
 
 #[test]
+fn encode_ts_credentials_does_not_log_the_password_at_trace_level() {
+    // oracle: the caller's password must not appear in tracing, including in the returned DER.
+    let password = "trace-only-p4ssw0rd";
+    let credentials = CredentialsBuffers::AuthIdentity(
+        AuthIdentity {
+            username: Username::new("user", None).unwrap(),
+            password: password.to_owned().into(),
+        }
+        .into(),
+    );
+    let capture = LogCapture::start(tracing::Level::TRACE);
+    LogCapture::record_secret("password", password.as_bytes());
+
+    write_ts_credentials(&credentials, CredSspMode::WithCredentials).unwrap();
+
+    capture.assert_no_secrets();
+}
+
+#[test]
 fn decode_ts_request_fails_on_incomplete_buffer() {
     let mut buffer = NTLM_3_PHASE_TS_REQUEST.to_vec();
     let _ = buffer.split_off(buffer.len() - 1);

@@ -9,6 +9,7 @@ use picky_krb::constants::cred_ssp::TS_PASSWORD_CREDS;
 use picky_krb::credssp::{TsCredentials, TsPasswordCreds};
 use secrecy::{ExposeSecret, SecretBox};
 use widestring::Utf16String;
+use zeroize::{Zeroize, Zeroizing};
 
 use super::CredSspMode;
 use crate::utf16string::ZeroizedUtf16String;
@@ -281,7 +282,7 @@ fn write_smart_card_credentials(credentials: &crate::SmartCardIdentityBuffers) -
 
     let key_spec = smart_card_key_spec(&(&credentials.certificate).into());
 
-    let smart_card_creds = TsSmartCardCreds {
+    let mut smart_card_creds = TsSmartCardCreds {
         pin: ExplicitContextTag0::from(OctetStringAsn1::from(credentials.pin.expose_secret().0.to_bytes_le())),
         csp_data: ExplicitContextTag1::from(TsCspDataDetail {
             key_spec: ExplicitContextTag0::from(IntegerAsn1::from(vec![key_spec])),
@@ -308,10 +309,13 @@ fn write_smart_card_credentials(credentials: &crate::SmartCardIdentityBuffers) -
         domain_hint: Optional::from(None),
     };
 
-    Ok(SecretBox::new(Box::new(picky_asn1_der::to_vec(&smart_card_creds)?)))
+    let encoded = picky_asn1_der::to_vec(&smart_card_creds);
+    smart_card_creds.pin.0.0.zeroize();
+    Ok(SecretBox::new(Box::new(encoded?)))
 }
 
-#[instrument(level = "trace", ret)]
+#[instrument(level = "trace", skip(credentials))]
+/// Encodes credentials as plaintext DER; the caller is responsible for zeroizing the returned buffer.
 pub fn write_ts_credentials(credentials: &CredentialsBuffers, cred_ssp_mode: CredSspMode) -> Result<Vec<u8>> {
     if cred_ssp_mode == CredSspMode::RemoteGuard {
         // Never fall back to delegating the user's credentials.
@@ -345,12 +349,15 @@ pub fn write_ts_credentials(credentials: &CredentialsBuffers, cred_ssp_mode: Cre
         }
     };
 
-    let ts_creds = TsCredentials {
+    let mut ts_creds = TsCredentials {
         cred_type: ExplicitContextTag0::from(IntegerAsn1::from(vec![creds_type])),
         credentials: ExplicitContextTag1::from(OctetStringAsn1::from(encoded_credentials.expose_secret().to_vec())),
     };
 
-    Ok(picky_asn1_der::to_vec(&ts_creds)?)
+    let encoded = picky_asn1_der::to_vec(&ts_creds);
+    // UNTESTED: Wipe the ASN.1 payload after encoding, including on error, because it contains plaintext credentials.
+    ts_creds.credentials.0.0.zeroize();
+    Ok(encoded?)
 }
 
 #[instrument(ret, level = "debug")]
@@ -395,20 +402,22 @@ fn read_password_credentials(data: impl AsRef<[u8]>) -> Result<AuthIdentityBuffe
         user_name,
         password,
     } = password_creds;
+    let password = Zeroizing::new(password.0.0);
 
     Ok(AuthIdentityBuffers {
         user: Utf16String::from_bytes_le(user_name.0.0)?,
         domain: Utf16String::from_bytes_le(domain_name.0.0)?,
-        password: SecretBox::new(Box::new(ZeroizedUtf16String::from_bytes_le(password.0.0)?)),
+        password: SecretBox::new(Box::new(ZeroizedUtf16String::from_bytes_le(password.as_slice())?)),
     })
 }
 
 pub fn read_ts_credentials(mut buffer: impl Read) -> Result<CredentialsBuffers> {
-    let ts_credentials: TsCredentials = picky_asn1_der::from_reader(&mut buffer)?;
+    let TsCredentials { cred_type, credentials } = picky_asn1_der::from_reader(&mut buffer)?;
+    let credentials = Zeroizing::new(credentials.0.0);
 
-    match ts_credentials.cred_type.0.0.first() {
+    match cred_type.0.0.first() {
         Some(&TS_PASSWORD_CREDS) => Ok(CredentialsBuffers::AuthIdentity(read_password_credentials(
-            &ts_credentials.credentials.0.0,
+            credentials.as_slice(),
         )?)),
         Some(&picky_krb::constants::cred_ssp::TS_SMART_CARD_CREDS) => Err(Error::new(
             ErrorKind::UnsupportedFunction,

@@ -8,6 +8,7 @@ use byteorder::{LittleEndian, ReadBytesExt, WriteBytesExt};
 use rand::rngs::{StdRng, SysRng};
 use rand_core::{Rng as _, SeedableRng as _};
 use time::OffsetDateTime;
+use zeroize::Zeroizing;
 
 use crate::channel_bindings::ChannelBindings;
 use crate::crypto::{HASH_SIZE, compute_hmac_md5, compute_md4, compute_md5, compute_md5_channel_bindings_hash};
@@ -154,7 +155,7 @@ pub(super) fn compute_message_integrity_check(
 pub(super) fn compute_ntlm_v2_hash(identity: &AuthIdentityBuffers) -> crate::Result<[u8; HASH_SIZE]> {
     if !identity.is_empty() {
         let password_bytes = identity.password.expose_secret().0.as_bytes_le();
-        let password_str = identity.password.expose_secret().0.to_string();
+        let password_str = Zeroizing::new(identity.password.expose_secret().0.to_string());
 
         // Check if the password field contains an NT hash with the prefix.
         let hmac_key = if let Some(hash_hex) = password_str.strip_prefix(crate::ntlm::hash::NTLM_HASH_PREFIX) {

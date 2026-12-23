@@ -11,6 +11,7 @@ use rand::rngs::{StdRng, SysRng};
 use rand_core::{Rng as _, SeedableRng as _};
 use ts_request::{NONCE_SIZE, TS_REQUEST_VERSION};
 pub use ts_request::{NStatusCode, TsRequest, read_ts_credentials, write_ts_credentials};
+use zeroize::Zeroizing;
 
 #[cfg(feature = "tsssp")]
 use self::sspi_cred_ssp::SspiCredSsp;
@@ -1529,7 +1530,8 @@ impl CredSspContext {
         credentials: &CredentialsBuffers,
         cred_ssp_mode: CredSspMode,
     ) -> crate::Result<Vec<u8>> {
-        self.encrypt_message(&write_ts_credentials(credentials, cred_ssp_mode)?)
+        // UNTESTED: The serialized plaintext must be wiped even if sealing fails.
+        self.encrypt_message(&Zeroizing::new(write_ts_credentials(credentials, cred_ssp_mode)?))
     }
 
     async fn encrypt_client_credentials(
@@ -1568,7 +1570,7 @@ impl CredSspContext {
 
     fn encrypt_message(&mut self, input: &[u8]) -> crate::Result<Vec<u8>> {
         let mut token = [0; 1024];
-        let mut data = input.to_vec();
+        let mut data = Zeroizing::new(input.to_vec());
 
         let mut buffers = vec![
             SecurityBufferRef::token_buf(token.as_mut_slice()),
@@ -1586,8 +1588,8 @@ impl CredSspContext {
         Ok(output)
     }
 
-    fn decrypt_message(&mut self, input: &[u8]) -> crate::Result<Vec<u8>> {
-        let mut input = input.to_vec();
+    fn decrypt_message(&mut self, input: &[u8]) -> crate::Result<Zeroizing<Vec<u8>>> {
+        let mut input = Zeroizing::new(input.to_vec());
         let (signature, data) = input.split_at_mut(SIGNATURE_SIZE);
         let mut buffers = vec![
             SecurityBufferRef::data_buf(data),
@@ -1598,7 +1600,7 @@ impl CredSspContext {
 
         let output = SecurityBufferRef::buf_data(&buffers, BufferType::Data)?.to_vec();
 
-        Ok(output)
+        Ok(Zeroizing::new(output))
     }
 }
 
